@@ -46,7 +46,16 @@ class MainActivity : AppCompatActivity() {
         }
         urlEdit.setText(ws)
         prefs.edit().putString("url", ws).apply()
-        setStatus("已获取电脑地址，点「开始投屏」")
+
+        if (ScreenCastService.isRunning) {
+            setStatus("正在投屏中；如需换地址，请先点「停止投屏」再扫码")
+            toast("投屏进行中，未重复启动")
+            return@registerForActivityResult
+        }
+        setStatus("扫码成功，正在请求录屏授权…")
+        // 在一个 ActivityResult 回调里直接启动另一个 launcher 容易触发状态异常，
+        // 延后到下一个主线程消息循环再开始投屏
+        urlEdit.post { beginCast() }
     }
 
     private val cameraLauncher =
@@ -58,7 +67,7 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val data = result.data
             if (result.resultCode != RESULT_OK || data == null) {
-                setStatus("已取消录屏授权")
+                setStatus("已取消录屏授权，点「开始投屏」可重试")
                 return@registerForActivityResult
             }
             val dm = resources.displayMetrics

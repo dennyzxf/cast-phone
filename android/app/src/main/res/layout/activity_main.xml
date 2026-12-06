@@ -50,7 +50,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:hint="ws://192.168.1.5:3000/ws?role=sender&amp;room=ABC123"
+            android:hint="ws://192.168.1.5:8787/ws?role=sender&amp;room=ABC123"
             android:inputType="textUri"
             android:maxLines="2"
             android:textSize="13sp" />
@@ -60,7 +60,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="扫码获取电脑地址" />
+            android:text="扫码即投屏" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -95,7 +95,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="使用步骤：电脑上运行接收端并显示二维码 → 手机扫码 → 点开始投屏 → 允许录屏授权。\n\n手机和电脑须在同一 Wi-Fi；首次使用需允许相机和通知权限。投屏过程中可以在通知栏看到连接状态。"
+            android:text="使用步骤：先选好画质 → 电脑上运行接收端并显示二维码 → 手机扫码（自动开始投屏）→ 允许录屏授权。\n\n想换画质或换电脑：点「停止投屏」→ 重新选择 → 再扫一次。手机和电脑须在同一 Wi-Fi；首次使用需允许相机和通知权限。投屏过程中可以在通知栏看到连接状态。"
             android:textSize="12sp"
             android:lineSpacingExtra="3dp"
             android:textColor="#57606A" />
