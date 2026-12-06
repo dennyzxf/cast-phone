@@ -72,6 +72,12 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+const events = [];
+function logEvent(kind, detail) {
+  events.push({ at: new Date().toISOString(), kind, ...detail });
+  if (events.length > 100) events.shift();
+}
+
 function guidePage(castUrl, wsUrl) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -84,6 +90,28 @@ p{font-size:14px;color:#57606a}</style></head><body><div class="card">
 <p>手机和电脑在同一个局域网内。这个二维码需要用「稳投屏」App 扫描，浏览器打开只是连通性自检页。</p>
 <p>连接地址：</p><code>${wsUrl}</code>
 <p>页面地址：${castUrl}</p>
+<div id="wsBox" style="margin-top:16px;padding:12px;border-radius:8px;background:#f0f3f6;font-size:14px">正在测试 WebSocket 通道…</div>
+<p style="margin-top:14px">这一页只是自检：HTTP 能打开说明同一 Wi-Fi 没问题，下面那行显示 WebSocket 是否也能连通。真正投屏仍要用「稳投屏」App 扫码。</p>
+<script>
+(function () {
+  var box = document.getElementById('wsBox');
+  var room = new URLSearchParams(location.search).get('room') || '';
+  var url = 'ws://' + location.host + '/ws?role=probe&room=' + encodeURIComponent(room);
+  var done = false;
+  function result(ok, text) {
+    if (done) return; done = true;
+    box.textContent = (ok ? '✅ ' : '❌ ') + text;
+    box.style.background = ok ? '#e1f5ee' : '#fcebeb';
+    box.style.color = ok ? '#0f6e56' : '#a32d2d';
+  }
+  var w;
+  try { w = new WebSocket(url); } catch (e) { result(false, 'WebSocket 创建失败：' + e.message); return; }
+  w.onopen = function () { result(true, 'WebSocket 已连通（' + url + '）'); w.close(); };
+  w.onerror = function () { result(false, 'WebSocket 连不上 ' + location.host + '，检查电脑防火墙是否放行 Node'); };
+  w.onclose = function () { if (!done) result(false, 'WebSocket 连接被关闭'); };
+  setTimeout(function () { if (!done) result(false, 'WebSocket 连接超时'); try { w.close(); } catch (e) {} }, 6000);
+})();
+</script>
 </div></body></html>`;
 }
 
@@ -105,10 +133,18 @@ const server = http.createServer(async (req, res) => {
         width: 280, margin: 1, errorCorrectionLevel: 'M',
         color: { dark: '#1f2328', light: '#ffffff' }
       });
-      sendJson(res, 200, { ok: true, room: ROOM, port: PORT, ip, addresses, castUrl, wsUrl, qr });
+      sendJson(res, 200, {
+        ok: true, room: ROOM, port: PORT, ip, addresses, castUrl, wsUrl, qr,
+        connections: roomStats(ROOM)
+      });
     } catch (e) {
       sendJson(res, 500, { ok: false, error: String(e) });
     }
+    return;
+  }
+
+  if (u.pathname === '/api/diag') {
+    sendJson(res, 200, { ok: true, room: ROOM, connections: roomStats(ROOM), events });
     return;
   }
 
@@ -132,7 +168,7 @@ function roomStats(room) {
   let senders = 0, receivers = 0;
   for (const c of wss.clients) {
     if (c.room !== room || c.readyState !== WebSocket.OPEN) continue;
-    if (c.role === 'sender') senders++; else receivers++;
+    if (c.role === 'sender') senders++; else if (c.role === 'receiver') receivers++;
   }
   return { senders, receivers };
 }
@@ -149,14 +185,17 @@ server.on('upgrade', (req, socket, head) => {
   try { u = new URL(req.url, 'http://localhost'); } catch { socket.destroy(); return; }
   if (u.pathname !== '/ws') { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, ws => {
-    ws.role = u.searchParams.get('role') === 'sender' ? 'sender' : 'receiver';
+    const r = u.searchParams.get('role');
+    ws.role = r === 'sender' ? 'sender' : (r === 'probe' ? 'probe' : 'receiver');
     ws.room = (u.searchParams.get('room') || ROOM).toUpperCase();
+    ws.peer = req.socket.remoteAddress || '?';
     ws.isAlive = true;
     wss.emit('connection', ws, req);
   });
 });
 
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
+  logEvent('connect', { role: ws.role, room: ws.room, peer: ws.peer || (req && req.socket ? req.socket.remoteAddress : '?') });
   if (ws.role === 'sender') {
     for (const c of wss.clients) {
       if (c !== ws && c.role === 'sender' && c.room === ws.room) {
@@ -179,8 +218,9 @@ wss.on('connection', ws => {
     }
   });
 
-  ws.on('close', () => {
-    console.log(`[断开] ${ws.role} @ ${ws.room}`);
+  ws.on('close', (code) => {
+    console.log(`[断开] ${ws.role} @ ${ws.room} code=${code}`);
+    logEvent('disconnect', { role: ws.role, room: ws.room, peer: ws.peer, code });
     broadcastStatus(ws.room);
   });
   ws.on('error', () => { /* 由 close 统一处理 */ });

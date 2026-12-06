@@ -30,10 +30,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .addr{margin-top:10px;padding:10px;background:var(--bg);border-radius:8px;font-size:11px;word-break:break-all;color:var(--muted);font-family:ui-monospace,Consolas,monospace}
 .tips{margin-top:18px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 .tips p{margin:0 0 8px}
-.stage{position:relative;background:#eaeef2;border:1px solid var(--line);border-radius:12px;min-height:520px;display:flex;align-items:center;justify-content:center;overflow:hidden}
-.stage canvas{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
-.stage:fullscreen{background:#111;min-height:100vh;border:0;border-radius:0}
-.stage:fullscreen canvas{max-width:100vw;max-height:100vh}
+.stage{position:relative;background:#111;border:1px solid var(--line);border-radius:12px;height:calc(100vh - 170px);min-height:420px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+/* canvas 用绝对定位铺满整个舞台，再由 object-fit 决定等比/拉伸/裁切，
+   避免「父高度 auto 导致 max-height:100% 失效」把画面裁小 */
+.stage canvas{position:absolute;display:block;object-fit:fill}
+.stage canvas[hidden]{display:none}
+.stage:fullscreen{background:#111;width:100vw;height:100vh;min-height:0;border:0;border-radius:0;margin:0;padding:0}
 .placeholder{text-align:center;color:var(--muted);padding:24px}
 .placeholder strong{display:block;color:var(--text);font-size:15px;font-weight:500;margin-bottom:6px}
 .bar{display:flex;align-items:center;gap:20px;margin-top:14px;padding:0 4px;flex-wrap:wrap}
@@ -72,6 +74,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <p>· Windows 首次运行若弹出防火墙提示，请勾选「专用网络」并允许访问。</p>
       <p>· 用 Chrome / Edge / 夸克浏览器打开本页面（需支持 WebCodecs）。</p>
       <p>· 手机浏览器打开二维码地址可自检局域网是否连通。</p>
+      <p>· 想更清晰：App 里把「画质」切到「高清 · 原分辨率」，再重新点「开始投屏」。</p>
     </div>
   </section>
 
@@ -89,7 +92,15 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <span class="stat">帧率 <b id="fps">—</b></span>
       <span class="stat">码率 <b id="kbps">—</b></span>
       <span class="stat">解码 <b id="decode">—</b></span>
+      <span class="stat">发送端/接收端 <b id="conn">—</b></span>
+      <span class="stat">收帧/入解 <b id="recv">—</b></span>
       <span class="spacer"></span>
+      <label for="fitMode" style="font-size:12px;color:var(--muted)">画面填充</label>
+      <select id="fitMode" style="width:auto;padding:6px 8px">
+        <option value="contain">适应 · 保持比例</option>
+        <option value="fill">满屏 · 拉伸（会变形）</option>
+        <option value="cover">满屏 · 裁边（不变形）</option>
+      </select>
       <button class="primary" id="fullBtn">全屏显示</button>
     </div>
   </section>
@@ -105,7 +116,12 @@ const placeholder = $('placeholder'), errorBox = $('error');
 
 let ws = null, info = null, decoder = null, configKey = '';
 let frameIndex = 0, activeConfig = null, reconnectTimer = null;
-const stats = { frames: 0, bytes: 0, lastFrames: 0, lastBytes: 0, lastAt: performance.now() };
+// 解码器配置是异步的，配置完成前收到的帧先暂存，避免第一个关键帧被丢掉
+const pendingFrames = [];
+const stats = {
+  frames: 0, bytes: 0, received: 0, submitted: 0,
+  lastFrames: 0, lastBytes: 0, lastAt: performance.now()
+};
 
 function setBadge(text, kind) {
   badge.textContent = text;
@@ -168,9 +184,10 @@ async function configureDecoder(cfg) {
   };
   let support;
   try { support = await VideoDecoder.isConfigSupported(config); }
-  catch (e) { showError('解码能力检查失败：' + e.message); return; }
+  catch (e) { showError('解码能力检查失败：' + e.message); setBadge('解码配置失败', 'err'); return; }
   if (!support.supported) {
     showError('浏览器不支持该 H.264 配置：' + cfg.codec + ' ' + cfg.width + 'x' + cfg.height);
+    setBadge('解码配置失败', 'err');
     return;
   }
 
@@ -183,7 +200,9 @@ async function configureDecoder(cfg) {
       ctx.drawImage(frame, 0, 0);
       frame.close();
       stats.frames++;
+      setBadge('投屏中', 'ok');
       if (canvas.hidden) { canvas.hidden = false; placeholder.hidden = true; }
+      fitCanvas();   // 每帧校准一次，窗口拖动/全屏切换都能自动跟上
     },
     error(e) {
       console.error('解码错误', e);
@@ -197,10 +216,17 @@ async function configureDecoder(cfg) {
   $('res').textContent = cfg.width + ' × ' + cfg.height;
   $('decode').textContent = 'WebCodecs 硬解';
   clearError();
+  setBadge('手机已连接，等待首帧', 'warn');
+  // 把配置期间攒下的帧补送进解码器（含第一个关键帧）
+  for (const buffered of pendingFrames.splice(0)) decodeFrame(buffered);
 }
 
 function decodeFrame(buffer) {
-  if (!decoder || decoder.state !== 'configured') return;
+  stats.received++;
+  if (!decoder || decoder.state !== 'configured') {
+    if (pendingFrames.length < 90) pendingFrames.push(buffer);
+    return;
+  }
   const view = new Uint8Array(buffer);
   if (view.length < 2) return;
   const isKey = view[0] === 1;
@@ -213,6 +239,7 @@ function decodeFrame(buffer) {
       data
     }));
     frameIndex++;
+    stats.submitted++;
     stats.bytes += buffer.byteLength;
   } catch (e) {
     console.warn('送入解码失败', e);
@@ -223,14 +250,12 @@ function onTextMessage(text) {
   let msg;
   try { msg = JSON.parse(text); } catch { return; }
   if (msg.type === 'status') {
-    if (msg.senders > 0) {
-      if (stats.frames === 0) { setBadge('手机已连接，等待画面', 'warn'); }
-    } else {
-      setBadge('等待手机扫码连接', '');
-    }
+    $('conn').textContent = msg.senders + ' / ' + msg.receivers;
+    if (stats.frames > 0) setBadge('投屏中', 'ok');
+    else if (msg.senders > 0) setBadge('手机已连接，等待画面', 'warn');
+    else setBadge('等待手机扫码连接（发送端 0）', '');
   } else if (msg.type === 'config') {
-    configureDecoder(msg);
-    setBadge('投屏中', 'ok');
+    configureDecoder(msg);  // 结果由 configureDecoder / output 回调自己更新状态
   }
 }
 
@@ -264,6 +289,7 @@ function tick() {
     const db = stats.bytes - stats.lastBytes;
     $('fps').textContent = df > 0 ? (df / dt).toFixed(1) + ' fps' : '—';
     $('kbps').textContent = db > 0 ? Math.round(db * 8 / dt / 1000) + ' kbps' : '—';
+    $('recv').textContent = stats.received + ' / ' + stats.submitted;
     stats.lastFrames = stats.frames;
     stats.lastBytes = stats.bytes;
     stats.lastAt = now;
@@ -281,11 +307,59 @@ $('copyBtn').addEventListener('click', async () => {
     showError('复制失败，请手动选中上方地址复制。');
   }
 });
-$('fullBtn').addEventListener('click', () => {
-  const stage = $('stage');
+const stage = $('stage'), fitMode = $('fitMode');
+
+// 按舞台尺寸精确计算 canvas 的显示大小与居中偏移，不依赖浏览器对 canvas 的 object-fit 实现
+function fitCanvas() {
+  const vw = canvas.width, vh = canvas.height;
+  const box = stage.getBoundingClientRect();
+  const iw = box.width, ih = box.height;
+  if (!vw || !vh || iw < 2 || ih < 2) return;
+  const mode = fitMode.value;
+  let w, h;
+  if (mode === 'fill') {
+    w = iw; h = ih;                       // 拉伸铺满，画面会变形
+  } else {
+    const s = mode === 'cover'
+      ? Math.max(iw / vw, ih / vh)        // 不变形但裁掉边缘
+      : Math.min(iw / vw, ih / vh);      // 保持比例、最大化
+    w = vw * s; h = vh * s;
+  }
+  const cw = Math.max(1, Math.round(w)) + 'px';
+  const ch = Math.max(1, Math.round(h)) + 'px';
+  const cl = Math.round((iw - w) / 2) + 'px';
+  const ct = Math.round((ih - h) / 2) + 'px';
+  if (canvas.style.width !== cw) canvas.style.width = cw;
+  if (canvas.style.height !== ch) canvas.style.height = ch;
+  if (canvas.style.left !== cl) canvas.style.left = cl;
+  if (canvas.style.top !== ct) canvas.style.top = ct;
+}
+
+function applyFit() {
+  try { localStorage.setItem('castFitMode', fitMode.value); } catch {}
+  fitCanvas();
+}
+try {
+  const saved = localStorage.getItem('castFitMode');
+  if (saved && ['contain', 'fill', 'cover'].includes(saved)) fitMode.value = saved;
+} catch {}
+applyFit();
+fitMode.addEventListener('change', applyFit);
+
+function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen();
-  else if (stage.requestFullscreen) stage.requestFullscreen();
-  else showError('当前浏览器不支持全屏 API。');
+  else if (stage.requestFullscreen) {
+    const p = stage.requestFullscreen();
+    if (p && p.catch) p.catch(e => showError('进入全屏失败：' + (e.message || e)));
+  } else showError('当前浏览器不支持全屏 API。');
+}
+$('fullBtn').addEventListener('click', toggleFullscreen);
+stage.addEventListener('dblclick', toggleFullscreen);
+window.addEventListener('resize', fitCanvas);
+document.addEventListener('fullscreenchange', () => {
+  $('fullBtn').textContent = document.fullscreenElement ? '退出全屏' : '全屏显示';
+  // 全屏切换是异步的，等两帧拿到新尺寸再重算
+  requestAnimationFrame(() => requestAnimationFrame(fitCanvas));
 });
 
 (async function init() {
